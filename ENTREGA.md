@@ -13,6 +13,11 @@ habla directo con Supabase (ver `ENDPOINTS.md`).
 | Respaldo de datos | **Aparte**, por medio seguro y con acta de entrega (contiene DNI y datos clínicos). Lo genera `tools/respaldo-bd.mjs` |
 | Cuentas | La institución crea las suyas (Supabase, GitHub, Google). Nada va a nombre del autor |
 
+> **Si la institución usará SQL Server en vez de Supabase**, ver la carpeta
+> `sqlserver/` (esquema T-SQL, diccionario, reglas de seguridad y operaciones de
+> la app). Requiere construir un backend: las secciones 2 a 5 de esta guía
+> describen el camino con Supabase.
+
 ## 1. Cuentas que la institución debe crear
 
 1. **Supabase** (organización institucional) — base de datos, usuarios y archivos.
