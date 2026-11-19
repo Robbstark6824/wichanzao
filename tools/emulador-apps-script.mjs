@@ -103,6 +103,8 @@ export function cargar(gsTexto, estado) {
     ${gsTexto}
     hoyStr_ = function(){ return ENTORNO.HOY(); };
     return { doPost: doPost, reconciliar_: reconciliar_, buildValuesNew: buildValuesNew, buildValuesOld: buildValuesOld,
+             limpiarRepetidas_: typeof limpiarRepetidas_ === 'function' ? limpiarRepetidas_ : null,
+             dniClave_: typeof dniClave_ === 'function' ? dniClave_ : null,
              desplegables_: typeof desplegables_ === 'function' ? desplegables_ : null,
              SS_ID: SS_ID, SS_ID_2: SS_ID_2, SS_ID_CG: typeof SS_ID_CG === 'undefined' ? null : SS_ID_CG, TOKEN: TOKEN };`)({
     HOY: () => estado.hoy || '2026-09-29',     // la fecha de "hoy" del script (estado.hoy la cambia)

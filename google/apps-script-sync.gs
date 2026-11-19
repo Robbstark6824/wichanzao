@@ -125,7 +125,7 @@ function especialidadDe_(p) {
    inválido (que no toca las hojas), así que un ping basta para saber qué
    versión está viva y si el "Nueva versión" del despliegue realmente tomó.
    Subir esta fecha cada vez que se cambie este archivo. */
-var VERSION = '2026-09-29-sesion';
+var VERSION = '2026-11-19-dni-ceros';
 
 /* Debe ser IGUAL al token que pongas en la app (index.html → QX_SHEET_TOKEN). */
 var TOKEN = 'WZ-GERESA-2026-Kx7mQ2p9';
@@ -724,10 +724,13 @@ function upsert(ssId, sheetName, values, p) {
   var esNuevo = true;
 
   // 1) Por DNI.
-  var dniBuscado = String(p.dni || '').trim();
+  // Con dniClave_: Sheets se come los ceros de la izquierda ("007152878" queda
+  // "7152878") y la comparación exacta no la encontraba: cada guardado añadía
+  // una fila nueva de la misma paciente.
+  var dniBuscado = dniClave_(p.dni);
   if (dniBuscado) {
     for (var i = 0; i < dniData.length; i++) {
-      if (String(dniData[i][0]).trim() === dniBuscado) { targetRow = headerRow + 1 + i; esNuevo = false; break; }
+      if (dniClave_(dniData[i][0]) === dniBuscado) { targetRow = headerRow + 1 + i; esNuevo = false; break; }
     }
   }
   // 2) Por nombre (solo filas a las que aún NO se les llenó el DNI en la hoja,
@@ -839,9 +842,10 @@ function borrarDeHoja(ssId, sheetName, dni) {
 
   // Recorrer de abajo hacia arriba para no desfasar los índices al borrar.
   var filasBorradas = 0;
-  var dniBuscado = String(dni || '').trim();
+  var dniBuscado = dniClave_(dni);
+  if (!dniBuscado) return { ok: true, filasBorradas: 0 };
   for (var i = dniData.length - 1; i >= 0; i--) {
-    if (String(dniData[i][0]).trim() === dniBuscado) {
+    if (dniClave_(dniData[i][0]) === dniBuscado) {
       sheet.deleteRow(headerRow + 1 + i);
       filasBorradas++;
     }
@@ -1761,6 +1765,56 @@ function mismoNumero_(a, b) {
   return /^\d+$/.test(x) && /^\d+$/.test(y) && Number(x) === Number(y);
 }
 
+/** DNI para COMPARAR: solo dígitos y sin ceros a la izquierda, porque Sheets
+ *  los pierde ("007152878" → "7152878"). Si no es numérico, el texto tal cual.
+ *  Nunca se escribe en las hojas: solo sirve para decidir si dos DNI son el mismo. */
+function dniClave_(d) {
+  var s = String(d == null ? '' : d).trim();
+  if (!/^\d+$/.test(s)) return s;
+  return s.replace(/^0+/, '') || '0';
+}
+
+/** Quita las filas REPETIDAS que dejó el error de los ceros: misma paciente
+ *  (DNI sin ceros + nombre + ID registro) varias veces en una hoja de formato
+ *  antiguo. Se queda la ÚLTIMA (la más reciente) y borra las anteriores.
+ *  La hoja oficial no se toca (su ID registro es la posición de la fila): solo
+ *  se informa. Corre UNA vez (propiedad LIMPIEZA_DNI) desde sincronizarTodo;
+ *  el historial de versiones de la hoja permite deshacerlo. */
+function limpiarRepetidas_(simular) {
+  var informe = [];
+  Object.keys(SERVICIOS_HOJAS).forEach(function (serv) {
+    SERVICIOS_HOJAS[serv].hojas.forEach(function (h) {
+      var sheet = SpreadsheetApp.openById(h.ssId).getSheetByName(h.name);
+      if (!sheet) return;
+      var headerRow = findHeaderRow(sheet);
+      if (!headerRow) return;
+      var colMap = buildColumnMap(sheet, headerRow);
+      var lastRow = sheet.getLastRow();
+      if (!colMap['dni'] || !colMap['apellidos y nombres completos'] || lastRow <= headerRow) return;
+      var n = lastRow - headerRow;
+      var dnis = sheet.getRange(headerRow + 1, colMap['dni'], n, 1).getValues();
+      var noms = sheet.getRange(headerRow + 1, colMap['apellidos y nombres completos'], n, 1).getValues();
+      var ids = colMap['id registro'] ? sheet.getRange(headerRow + 1, colMap['id registro'], n, 1).getValues() : null;
+      var grupos = {};
+      for (var i = 0; i < n; i++) {
+        var dk = dniClave_(dnis[i][0]);
+        if (!dk || !String(noms[i][0]).trim()) continue;
+        var k = dk + '|' + nombreComparable_(noms[i][0]) + '|' + (ids ? String(ids[i][0]).trim() : '');
+        (grupos[k] = grupos[k] || []).push(headerRow + 1 + i);
+      }
+      var sobran = [];
+      for (var g in grupos) if (grupos[g].length > 1) sobran = sobran.concat(grupos[g].slice(0, -1));
+      if (!sobran.length) return;
+      var oficial = h.formato === 'oficial';
+      informe.push(h.etiqueta + ': ' + sobran.length + ' fila(s) repetida(s)' + (oficial ? ' (hoja oficial: NO se borran)' : ''));
+      if (simular || oficial) return;
+      sobran.sort(function (a, b) { return b - a; });          // de abajo hacia arriba
+      sobran.forEach(function (fila) { sheet.deleteRow(fila); });
+    });
+  });
+  return informe;
+}
+
 /** Nombre para comparar: sin tildes ni signos y con las palabras ordenadas
  *  ("Rojas Prueba, Ana" = "ANA ROJAS PRUEBA"). */
 function nombreComparable_(s) {
@@ -1832,7 +1886,7 @@ function reconciliar_(simular) {
     var porDni = {}, idsUsados = {};
     pacientes.forEach(function (p) {
       if (servicioDe_(p) !== serv) return;
-      porDni[String(p.dni || '').trim()] = p;
+      porDni[dniClave_(p.dni)] = p;
       if (p.id_registro !== null && p.id_registro !== undefined) idsUsados[p.id_registro] = true;
     });
 
@@ -1843,9 +1897,10 @@ function reconciliar_(simular) {
       catch (e) { r.errores.push(h.etiqueta + ': ' + e.message); return; }
 
       filas.forEach(function (f) {
-        if (vistos[f.dni]) return;         // ya tratada desde la otra hoja
-        vistos[f.dni] = true;
-        var app = porDni[f.dni];
+        var clave = dniClave_(f.dni);
+        if (vistos[clave]) return;         // ya tratada desde la otra hoja (o repetida en esta)
+        vistos[clave] = true;
+        var app = porDni[clave];
 
         if (!app) {
           var dup = posibleDuplicado_(f.campos, porDni);
@@ -1957,7 +2012,15 @@ function probarSincronizacion() { return reconciliar_(true); }
 function sincronizarTodo() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) { Logger.log('Otra pasada sigue en marcha; esta se salta.'); return; }
-  try { return reconciliar_(false); }
+  try {
+    var pr = PropertiesService.getScriptProperties();
+    if (!pr.getProperty('LIMPIEZA_DNI')) {
+      var inf = limpiarRepetidas_(false);
+      pr.setProperty('LIMPIEZA_DNI', new Date().toISOString() + ' · ' + (inf.join(' | ') || 'sin repetidas'));
+      Logger.log('Limpieza de filas repetidas: ' + (inf.join(' | ') || 'sin repetidas'));
+    }
+    return reconciliar_(false);
+  }
   finally { lock.releaseLock(); }
 }
 
