@@ -125,7 +125,7 @@ function especialidadDe_(p) {
    inválido (que no toca las hojas), así que un ping basta para saber qué
    versión está viva y si el "Nueva versión" del despliegue realmente tomó.
    Subir esta fecha cada vez que se cambie este archivo. */
-var VERSION = '2026-11-19-dni-ceros';
+var VERSION = '2026-12-02-hoja-manda';
 
 /* Debe ser IGUAL al token que pongas en la app (index.html → QX_SHEET_TOKEN). */
 var TOKEN = 'WZ-GERESA-2026-Kx7mQ2p9';
@@ -1849,7 +1849,7 @@ function posibleDuplicado_(campos, porDni) {
 }
 
 /** Campos que la hoja llenaría y en la app están vacíos, y los que chocan. */
-function compararConApp_(app, campos) {
+function compararConApp_(app, campos, hojaManda) {
   var patch = {}, choques = [];
   // Si la paciente es gestante, su diagnóstico 1 lo escribe el sistema: lo que
   // hay en la hoja es ese cálculo, y volver a importarlo lo congelaría dentro
@@ -1862,7 +1862,13 @@ function compararConApp_(app, campos) {
     if (k === 'diagnostico' && esGestante) continue;
     var actual = app[k];
     if (actual === null || actual === undefined || actual === '' || actual === false) { patch[k] = nuevo; continue; }
-    if (String(actual) !== String(nuevo) && !mismoNumero_(actual, nuevo)) choques.push(k + ': app «' + actual + '» != hoja «' + nuevo + '»');
+    if (String(actual) !== String(nuevo) && !mismoNumero_(actual, nuevo)) {
+      // La ficha NO cambió en la app desde la última pasada: lo distinto solo
+      // pudo salir de alguien que lo escribió en la hoja. Esa edición manda y
+      // pasa a la app (antes quedaba como "discrepancia" y nunca llegaba).
+      if (hojaManda) patch[k] = nuevo;
+      else choques.push(k + ': app «' + actual + '» != hoja «' + nuevo + '»');
+    }
   }
   return { patch: patch, choques: choques };
 }
@@ -1874,6 +1880,7 @@ function reconciliar_(simular) {
   var r = { altas: [], rellenos: [], discrepancias: [], duplicados: [], empujadas: 0, errores: [], simulado: !!simular };
 
   var pacientes = sbFetch_('get', 'pacientes?select=*');
+  var ultimaPasada = props.getProperty('ULTIMA_SYNC');
 
   // ---- HOJAS -> APP, servicio por servicio -------------------------------
   // Cada hoja se cruza SOLO con los pacientes de su servicio (el DNI se repite
@@ -1931,7 +1938,9 @@ function reconciliar_(simular) {
           return;
         }
 
-        var cmp = compararConApp_(app, f.campos);
+        // ¿La app tocó esta ficha desde la última pasada? Si no, la hoja manda.
+        var hojaManda = !!(app.updated_at && ultimaPasada && new Date(app.updated_at).getTime() <= new Date(ultimaPasada).getTime());
+        var cmp = compararConApp_(app, f.campos, hojaManda);
         // El estado y el turno los manda la app: la hoja no los toca nunca.
         delete cmp.patch.estado; delete cmp.patch.turno;
         var claves = [];
