@@ -1,5 +1,5 @@
 -- ESQUEMA DE LA BASE — solo estructura, SIN DATOS
--- Generado: 2026-10-07 con tools/exportar-esquema.mjs
+-- Generado: 2026-12-07 con tools/exportar-esquema.mjs
 --
 -- Úsalo para ENTENDER y AUDITAR la base (quién puede leer o escribir qué) y como
 -- punto de partida para reconstruirla en un proyecto Supabase NUEVO y vacío.
@@ -32,7 +32,7 @@ CREATE TYPE public."estado_paciente" AS ENUM ('en_tramite', 'apta_para_sala', 'p
 CREATE TYPE public."turno_qx" AS ENUM ('manana', 'tarde');
 
 -- ======================================================================
--- TABLAS (8)
+-- TABLAS (9)
 -- ======================================================================
 
 CREATE TABLE IF NOT EXISTS public."historial_estados" (
@@ -185,6 +185,12 @@ CREATE TABLE IF NOT EXISTS public."recetas_plantillas_historial" (
   "at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS public."service_code_fallos" (
+  "id" bigint DEFAULT nextval('service_code_fallos_id_seq'::regclass) NOT NULL,
+  "uid" uuid NOT NULL,
+  "at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS public."service_codes" (
   "servicio" text NOT NULL,
   "code" text NOT NULL
@@ -225,6 +231,7 @@ ALTER TABLE public."impresiones" ADD CONSTRAINT "impresiones_pkey" PRIMARY KEY (
 ALTER TABLE public."pacientes" ADD CONSTRAINT "pacientes_pkey" PRIMARY KEY (id);
 ALTER TABLE public."recetas_plantillas" ADD CONSTRAINT "recetas_plantillas_pkey" PRIMARY KEY (clave);
 ALTER TABLE public."recetas_plantillas_historial" ADD CONSTRAINT "recetas_plantillas_historial_pkey" PRIMARY KEY (id);
+ALTER TABLE public."service_code_fallos" ADD CONSTRAINT "service_code_fallos_pkey" PRIMARY KEY (id);
 ALTER TABLE public."service_codes" ADD CONSTRAINT "service_codes_pkey" PRIMARY KEY (servicio);
 ALTER TABLE public."servicios" ADD CONSTRAINT "servicios_pkey" PRIMARY KEY (clave);
 ALTER TABLE public."workers" ADD CONSTRAINT "workers_pkey" PRIMARY KEY (id);
@@ -266,6 +273,7 @@ CREATE INDEX idx_pacientes_fecha_cirugia ON public.pacientes USING btree (fecha_
 CREATE INDEX idx_pacientes_servicio ON public.pacientes USING btree (servicio);
 CREATE INDEX idx_pacientes_turno ON public.pacientes USING btree (turno);
 CREATE INDEX recetas_plantillas_historial_clave_at ON public.recetas_plantillas_historial USING btree (clave, at DESC);
+CREATE INDEX service_code_fallos_uid_at ON public.service_code_fallos USING btree (uid, at);
 CREATE INDEX idx_workers_folder ON public.workers USING btree (folder_id);
 
 -- ======================================================================
@@ -277,6 +285,7 @@ ALTER TABLE public."impresiones" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."pacientes" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."recetas_plantillas" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."recetas_plantillas_historial" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."service_code_fallos" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."service_codes" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."servicios" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."workers" ENABLE ROW LEVEL SECURITY;
@@ -366,6 +375,7 @@ GRANT INSERT, SELECT, UPDATE ON public."recetas_plantillas" TO authenticated;
 GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON public."recetas_plantillas" TO service_role;
 GRANT SELECT ON public."recetas_plantillas_historial" TO authenticated;
 GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON public."recetas_plantillas_historial" TO service_role;
+GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON public."service_code_fallos" TO service_role;
 GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON public."service_codes" TO anon;
 GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON public."service_codes" TO authenticated;
 GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON public."service_codes" TO service_role;
@@ -449,17 +459,33 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'No existe esa cuenta'; END IF;
 END $function$;
 
--- check_service_code: SECURITY DEFINER (corre con los permisos de su dueño) · anon puede ejecutarla: SÍ · authenticated: sí
+-- check_service_code: SECURITY DEFINER (corre con los permisos de su dueño) · anon puede ejecutarla: no · authenticated: sí
 CREATE OR REPLACE FUNCTION public.check_service_code(p_servicio text, p_code text)
  RETURNS boolean
- LANGUAGE sql
+ LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
-    SELECT EXISTS (
-      SELECT 1 FROM service_codes WHERE servicio = p_servicio AND code = p_code
-    );
-  $function$;
+DECLARE
+  v_uid uuid := auth.uid();
+  v_ok  boolean;
+BEGIN
+  IF v_uid IS NULL THEN RETURN false; END IF;
+
+  DELETE FROM service_code_fallos WHERE at < now() - interval '1 day';
+
+  IF (SELECT count(*) FROM service_code_fallos
+       WHERE uid = v_uid AND at > now() - interval '15 minutes') >= 5 THEN
+    INSERT INTO service_code_fallos (uid) VALUES (v_uid);
+    RETURN false;
+  END IF;
+
+  SELECT EXISTS (SELECT 1 FROM service_codes WHERE servicio = p_servicio AND code = p_code)
+    INTO v_ok;
+  IF NOT v_ok THEN INSERT INTO service_code_fallos (uid) VALUES (v_uid); END IF;
+  RETURN v_ok;
+END
+$function$;
 
 -- es_jefe_info: SECURITY DEFINER (corre con los permisos de su dueño) · anon puede ejecutarla: SÍ · authenticated: sí
 CREATE OR REPLACE FUNCTION public.es_jefe_info()
