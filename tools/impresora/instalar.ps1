@@ -159,10 +159,10 @@ Bien ("Impresora: " + $(if ($cfg.impresora) { $cfg.impresora } else { 'la predet
 $esConexion = ($cfg.impresora -and ($tipos[$cfg.impresora] -eq 'Connection' -or $cfg.impresora -like '\\*'))
 
 # Nombre con el que aparece en la app (cuando hay varias PCs se elige por él).
-# La primera PC con agente (v7) es la del cuarto de Medicos de emergencia, con
+# La primera PC con agente (v7) es la de Emergencia medicina, con
 # la EPSON L575: al actualizarla se propone ese nombre.
 $nombreAntes = if ($cfg.nombre) { $cfg.nombre }
-               elseif ($cfg.impresora -like 'EPSON L575*') { 'Médicos de emergencia' }
+               elseif ($cfg.impresora -like 'EPSON L575*') { 'Emergencia medicina' }
                else { $env:COMPUTERNAME }
 Write-Host ''
 Write-Host '  Con que nombre se va a ver esta impresora en la app?' -ForegroundColor Gray
