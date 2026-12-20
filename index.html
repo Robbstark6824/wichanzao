@@ -366,6 +366,9 @@ body.dark .today-section .ts-count{background:linear-gradient(135deg,var(--tl),v
 .impr-op .io-txt{flex:1;min-width:0}
 .impr-op .io-n{font-size:14px;font-weight:700}
 .impr-op .io-d{font-size:11.5px;color:var(--t3);margin-top:1px}
+.impr-op .io-chip{font-size:10.5px;font-weight:800;padding:3px 8px;border-radius:99px;flex-shrink:0;letter-spacing:.02em}
+.impr-op .io-chip.on{background:rgba(47,163,107,.14);color:#1F7A4D}
+.impr-op .io-chip.off{background:var(--s2);color:var(--t3)}
 .impr-op .io-w{font-size:11.5px;color:var(--alarma);font-weight:700;margin-top:2px}
 .impr-cancel{width:100%;background:none;border:none;color:var(--t2);font-weight:700;font-size:13px;padding:12px;font-family:inherit;cursor:pointer}
 .tf-pr,.pf-pr{background:none;border:none;padding:4px;cursor:pointer;flex-shrink:0;display:flex;align-items:center}
@@ -10765,12 +10768,12 @@ async function qxImprEnviar(variante){
 /* ============================================================
  * VARIAS IMPRESORAS + IMPRIMIR ARCHIVOS DE LAREDO SCAN
  * Cada PC con el agente (tools/impresora/, v8) se anuncia en 'impresoras'
- * cada 30 s. Al imprimir:
- *   - una sola conectada  -> va directo ahí;
- *   - varias              -> se elige en una hoja;
- *   - ninguna conectada   -> se elige una desconectada (sale cuando se
- *                            prenda) o «la primera que se conecte»;
- *   - ninguna registrada  -> sin destino, como antes (agentes v7).
+ * cada 30 s. Al imprimir se muestra SIEMPRE la lista de impresoras, cada
+ * una marcada «Activa» o «Inactiva» (pedido del usuario: saber cuál está
+ * apagada y elegir igual). Una inactiva recibe el trabajo y lo imprime
+ * cuando su PC se prenda.
+ *   - una sola registrada y activa -> va directo (no hay nada que elegir);
+ *   - ninguna registrada           -> sin destino, como antes (agentes v7).
  * Tabla y vista: sql/040-impresoras-multiples.sql
  * ============================================================ */
 var IMPR_EXT = /\.(pdf|jpe?g|png|gif|webp|bmp|tiff?)(\?|#|$)/i;
@@ -10799,9 +10802,8 @@ function imprHace(seg){
 async function imprElegir(detalle){
   var lista = await imprListar();
   if (!lista || !lista.length) return { destino: null, nombre: null };
-  var on = lista.filter(function(x){ return x.en_linea; });
-  if (on.length === 1 && on[0].impresora_estado !== 'no encontrada')
-    return { destino: on[0].id, nombre: on[0].nombre };
+  if (lista.length === 1 && lista[0].en_linea && lista[0].impresora_estado !== 'no encontrada')
+    return { destino: lista[0].id, nombre: lista[0].nombre };
   return imprHoja(lista, detalle);
 }
 
@@ -10810,6 +10812,9 @@ function imprHoja(lista, detalle){
     var on  = lista.filter(function(x){ return x.en_linea; });
     var off = lista.filter(function(x){ return !x.en_linea; });
     var ov = document.createElement('div');
+    var chip = function(activa){
+      return '<span class="io-chip ' + (activa ? 'on' : 'off') + '">' + (activa ? 'Activa' : 'Inactiva') + '</span>';
+    };
     ov.className = 'impr-ov';
     var opcion = function(x, i, conectada){
       var problema = x.impresora_estado === 'no encontrada' ? 'Windows no encuentra la impresora en esa PC'
@@ -10817,21 +10822,17 @@ function imprHoja(lista, detalle){
       return '<button class="impr-op' + (conectada ? '' : ' off') + '" data-i="' + i + '">'
         + '<span class="io-dot"></span><span class="io-txt">'
         + '<div class="io-n">' + escapeHtml(x.nombre || 'Impresora') + '</div>'
-        + '<div class="io-d">' + escapeHtml(x.impresora || '') + (conectada ? '' : ' · apagada ' + imprHace(x.hace_seg)) + '</div>'
+        + '<div class="io-d">' + escapeHtml(x.impresora || '')
+        + (conectada ? '' : ' · sin señal ' + imprHace(x.hace_seg) + ' · sale cuando se prenda') + '</div>'
         + (problema && conectada ? '<div class="io-w">⚠️ ' + problema + '</div>' : '')
-        + '</span></button>';
+        + '</span>' + chip(conectada) + '</button>';
     };
     var html = '<div class="impr-sheet" role="dialog" aria-label="Elegir impresora">'
-      + '<h4>' + (on.length ? '¿En qué impresora?' : 'Ninguna impresora conectada') + '</h4>'
-      + '<div class="impr-sub">' + escapeHtml(detalle || '') + '</div>';
-    if (on.length){
-      html += '<div class="impr-sec">Conectadas ahora</div>';
-      on.forEach(function(x){ html += opcion(x, lista.indexOf(x), true); });
-    }
-    if (off.length){
-      html += '<div class="impr-sec">' + (on.length ? 'Apagadas' : 'Queda en cola y sale cuando se prenda') + '</div>';
-      off.forEach(function(x){ html += opcion(x, lista.indexOf(x), false); });
-    }
+      + '<h4>¿En qué impresora?</h4>'
+      + '<div class="impr-sub">' + escapeHtml(detalle || '') + '</div>'
+      + '<div class="impr-sec">' + on.length + ' de ' + lista.length + ' activa' + (lista.length === 1 ? '' : 's') + '</div>';
+    on.forEach(function(x){ html += opcion(x, lista.indexOf(x), true); });
+    off.forEach(function(x){ html += opcion(x, lista.indexOf(x), false); });
     if (!on.length){
       html += '<button class="impr-op" data-i="-1"><span class="io-dot" style="background:var(--gd2)"></span>'
         + '<span class="io-txt"><div class="io-n">La primera que se conecte</div>'
