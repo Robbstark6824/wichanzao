@@ -1,4 +1,4 @@
-var CACHE_NAME = 'sghl-v282';
+var CACHE_NAME = 'sghl-v283';
 var PRECACHE = [
   './manifest.json',
   './manifest-pc.json',

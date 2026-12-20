@@ -10870,12 +10870,23 @@ var IMPR_ULT_ARCHIVO = {};   // anti doble toque por archivo
 async function imprimirArchivo(url, nombre){
   var objeto = imprObjetoDeUrl(url);
   if (!objeto || !imprEsImprimible(objeto)){ toast('Este archivo no se puede imprimir (solo PDF y fotos)', 'info'); return; }
+  // Bloqueado mientras se elige y se envía (antes, tocar varias veces
+  // esperando respuesta mandaba varias copias), y 15 s más después de enviar.
   var ahora = Date.now();
-  if (IMPR_ULT_ARCHIVO[objeto] && ahora - IMPR_ULT_ARCHIVO[objeto] < 3000) return;
-  IMPR_ULT_ARCHIVO[objeto] = ahora;
+  if (IMPR_ULT_ARCHIVO[objeto] === 'enviando'){ toast('Ya se está enviando…', 'info'); return; }
+  if (IMPR_ULT_ARCHIVO[objeto] && ahora - IMPR_ULT_ARCHIVO[objeto] < 15000){
+    toast('Ya se mandó a imprimir hace un momento', 'info'); return;
+  }
+  IMPR_ULT_ARCHIVO[objeto] = 'enviando';
   haptic();
+  try { await imprEnviarArchivo(objeto, nombre); }
+  finally { if (IMPR_ULT_ARCHIVO[objeto] === 'enviando') delete IMPR_ULT_ARCHIVO[objeto]; }
+}
+
+async function imprEnviarArchivo(objeto, nombre){
   var eleccion = await imprElegir(nombre);
   if (!eleccion) return;
+  toast('Enviando a imprimir…', 'info');
   var uid = null;
   try { var u = await sb.auth.getUser(); uid = (u && u.data && u.data.user) ? u.data.user.id : null; } catch(e){}
   var r = await sb.from('impresiones').insert({
@@ -10887,6 +10898,7 @@ async function imprimirArchivo(url, nombre){
     solicitado_por: uid
   }).select('id').single();
   if (r.error){ toast('No se pudo enviar a imprimir: ' + mensajeDeError(r.error), 'error'); return; }
+  IMPR_ULT_ARCHIVO[objeto] = Date.now();
   toast(eleccion.nombre ? 'Enviado a «' + eleccion.nombre + '»' : 'Enviado a imprimir', 'success');
   imprSeguirArchivo(r.data.id, eleccion.nombre);
 }
