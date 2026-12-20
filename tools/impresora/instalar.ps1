@@ -1,12 +1,14 @@
 ﻿<#
 ================================================================
- INSTALADOR DEL AGENTE DE IMPRESIÓN — Ginecología Laredo
+ INSTALADOR DEL AGENTE DE IMPRESIÓN (v8) — Hospital de Laredo
 ================================================================
- Hace todo lo necesario en la PC del servicio, preguntando lo mínimo:
+ Hace todo lo necesario en la PC, preguntando lo mínimo:
    1. Baja SumatraPDF (para imprimir sin abrir ventanas).
-   2. Pide el usuario de la app y con qué impresora imprimir.
+   2. Pide el usuario de la app, con qué impresora imprimir y con qué
+      nombre se la ve en la app (si hay varias PCs, se elige por nombre).
    3. Prueba que entre bien y que la cola exista.
-   4. Deja el agente arrancando solo con Windows.
+   4. Deja el agente arrancando solo: al prender la PC (aunque nadie
+      inicie sesión, con permiso de administrador una vez) y vigilado.
 ================================================================
 #>
 
@@ -31,8 +33,8 @@ function Mal ($t) { Write-Host "  [!]  $t" -ForegroundColor Yellow }
 Clear-Host
 Write-Host ''
 Write-Host '  =========================================================' -ForegroundColor White
-Write-Host '   AGENTE DE IMPRESION DE RECETAS - Ginecologia Laredo' -ForegroundColor White
-Write-Host '   Instalacion en la PC del servicio' -ForegroundColor White
+Write-Host '   AGENTE DE IMPRESION v8 - Hospital de Laredo' -ForegroundColor White
+Write-Host '   Recetas, escaneos y archivos desde la app' -ForegroundColor White
 Write-Host '  =========================================================' -ForegroundColor White
 
 # ---------------------------------------------------------------
@@ -129,7 +131,10 @@ if (-not $cfg.email -or $cfg.email -eq '') {
 # ---------------------------------------------------------------
 Titulo '3 de 4 - Impresora'
 $impresoras = @()
-try { $impresoras = @(Get-Printer | Select-Object -ExpandProperty Name) } catch {
+$tipos = @{}
+try {
+  Get-Printer | ForEach-Object { $impresoras += $_.Name; $tipos[$_.Name] = [string]$_.Type }
+} catch {
   try { $impresoras = @(Get-WmiObject Win32_Printer | Select-Object -ExpandProperty Name) } catch { }
 }
 if ($impresoras.Count -eq 0) {
@@ -148,6 +153,26 @@ if ($impresoras.Count -eq 0) {
   }
 }
 Bien ("Impresora: " + $(if ($cfg.impresora) { $cfg.impresora } else { 'la predeterminada de Windows' }))
+
+# Una impresora «conectada» desde otra PC (\\servidor\impresora) solo existe
+# con la sesión del usuario abierta: el modo «al prender» no la vería.
+$esConexion = ($cfg.impresora -and ($tipos[$cfg.impresora] -eq 'Connection' -or $cfg.impresora -like '\\*'))
+
+# Nombre con el que aparece en la app (cuando hay varias PCs se elige por él).
+# La primera PC con agente (v7) es la del cuarto de Medicos de emergencia, con
+# la EPSON L575: al actualizarla se propone ese nombre.
+$nombreAntes = if ($cfg.nombre) { $cfg.nombre }
+               elseif ($cfg.impresora -like 'EPSON L575*') { 'Médicos de emergencia' }
+               else { $env:COMPUTERNAME }
+Write-Host ''
+Write-Host '  Con que nombre se va a ver esta impresora en la app?' -ForegroundColor Gray
+Write-Host '  (por ejemplo: Topico Gineco, Jefatura, Sala de partos)' -ForegroundColor DarkGray
+$nom = (Read-Host "  Nombre [Enter = $nombreAntes]").Trim()
+if (-not $nom) { $nom = $nombreAntes }
+Set-Campo $cfg 'nombre' $nom
+# El id con el que la app reconoce a esta PC: se crea una vez y no cambia.
+if (-not $cfg.agenteId) { Set-Campo $cfg 'agenteId' ([guid]::NewGuid().ToString()) }
+Bien "En la app se va a ver como: $nom"
 
 # Guardar config.json (sin las claves de ayuda que empiezan con _)
 $salida = [ordered]@{}
@@ -190,6 +215,37 @@ if ($r -notmatch '^[nN]') {
     Bien 'Cada 5 minutos se revisa: si se cayo o se colgo, vuelve solo.'
   } catch { Mal "No se pudo: $($_.Exception.Message)" }
 
+  # Modo «al prender»: que arranque aunque nadie inicie sesion en Windows.
+  $siempre = $false
+  Write-Host ''
+  Write-Host '  Hasta ahora el agente arrancaba recien cuando alguien entraba a Windows.' -ForegroundColor Gray
+  Write-Host '  Si la PC se reinicia sola (actualizaciones) y queda en la pantalla de' -ForegroundColor Gray
+  Write-Host '  contrasena, no imprimia. Se puede hacer que arranque AL PRENDER la PC.' -ForegroundColor Gray
+  if ($esConexion) {
+    Mal 'Esta impresora esta compartida desde otra PC: sin sesion abierta no se ve.'
+    Write-Host '       Queda en el modo de siempre (arranca al iniciar sesion).' -ForegroundColor Yellow
+  } else {
+    $r3 = Read-Host '  Que arranque al prender la PC, aunque nadie entre a Windows? (S/n)'
+    if ($r3 -notmatch '^[nN]') {
+      Write-Host '  Windows va a pedir permiso de administrador: toca SI.' -ForegroundColor Cyan
+      $u = "$env:USERDOMAIN\$env:USERNAME"
+      $cod = if (Soy-Administrador) {
+        try { Instalar-TareaSiempre -Carpeta $Aqui -Usuario $u; 0 } catch { Mal $_.Exception.Message; 1 }
+      } else {
+        Como-Administrador "-CrearSiempre -Carpeta `"$Aqui`" -Usuario `"$u`""
+      }
+      if ($cod -eq 0 -and (Hay-TareaSiempre)) {
+        $siempre = $true
+        Bien 'Listo: arranca al prender la PC, aunque nadie inicie sesion.'
+      } elseif ($cod -eq -1) {
+        Mal 'No se dio el permiso: queda arrancando al iniciar sesion (como antes).'
+        Write-Host '       Se puede activar despues volviendo a correr INSTALAR.bat.' -ForegroundColor Yellow
+      } else {
+        Mal 'Windows no dejo crear la tarea: queda arrancando al iniciar sesion.'
+      }
+    }
+  }
+
   Write-Host ''
   Write-Host '  Si la PC se SUSPENDE, no puede imprimir hasta que alguien la despierte.' -ForegroundColor Gray
   $r2 = Read-Host '  Que no se suspenda nunca estando enchufada? (la pantalla si se apaga) (S/n)'
@@ -207,20 +263,48 @@ if ($auto) {
   $log = Join-Path $Aqui 'impresion.log'
   $antes = 0
   if (Test-Path $log) { $antes = (Get-Item $log).Length }
-  try { Lanzar-Vigilante } catch { }
+  # Con el modo «al prender», se arranca con ESA tarea: asi se comprueba ya
+  # mismo que funciona sin sesion, en vez de enterarse al proximo encendido.
+  $probandoSiempre = $false
+  if ($siempre) {
+    & schtasks.exe /Run /TN $NombreTareaSiempre 2>$null | Out-Null
+    $probandoSiempre = ($LASTEXITCODE -eq 0)
+  }
+  if (-not $probandoSiempre) { try { Lanzar-Vigilante } catch { } }
   Write-Host '  Arrancando en segundo plano...' -ForegroundColor Gray
   $ok = $false
-  for ($i = 0; $i -lt 15 -and -not $ok; $i++) {
+  for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
     Start-Sleep -Seconds 2
     if ((Test-Path $log) -and (Get-Item $log).Length -gt $antes -and ((Get-Content $log -Tail 8) -match 'Sesi')) { $ok = $true }
+  }
+  if ($probandoSiempre) {
+    if ($ok -and ((Get-Content $log -Tail 12) -match 'aunque nadie')) {
+      Bien 'Probado: el agente corre sin necesitar la sesion de Windows.'
+    } elseif (-not $ok) {
+      Mal 'El modo «al prender» no arranco en la prueba; lo arranco con la sesion.'
+      try { Lanzar-Vigilante } catch { }
+      for ($i = 0; $i -lt 15 -and -not $ok; $i++) {
+        Start-Sleep -Seconds 2
+        if ((Get-Item $log).Length -gt $antes -and ((Get-Content $log -Tail 8) -match 'Sesi')) { $ok = $true }
+      }
+    }
   }
   if ($ok) {
     Write-Host '  =========================================================' -ForegroundColor Green
     Write-Host '   LISTO. El agente ya esta andando, escondido, y queda asi' -ForegroundColor Green
     Write-Host '   para siempre: no hay que volver a tocar nada.' -ForegroundColor Green
+    if ($siempre) {
+      Write-Host '   Si se apaga la PC, al prenderla vuelve a arrancar solo.' -ForegroundColor Green
+    } else {
+      Write-Host '   Si se apaga la PC, vuelve solo cuando alguien entra a Windows.' -ForegroundColor Green
+    }
     Write-Host '' -ForegroundColor Green
-    Write-Host '   Probalo: desde el celular, en una paciente con receta,' -ForegroundColor Green
-    Write-Host '   toca "Enviar a imprimir" y fijate que salga el papel.' -ForegroundColor Green
+    Write-Host "   En la app aparece como: $($cfg.nombre)" -ForegroundColor Green
+    Write-Host '   Probalo: en Laredo Scan toca la impresora de un archivo,' -ForegroundColor Green
+    Write-Host '   o en una receta "Enviar a imprimir".' -ForegroundColor Green
+    if ((Get-Content $log -Tail 12) -match 'no la ve') {
+      Mal 'Ojo: el agente dice que Windows no le muestra la impresora. Mira impresion.log.'
+    }
     Write-Host '  =========================================================' -ForegroundColor Green
   } else {
     Mal 'Arranco, pero todavia no vi que entrara a la app.'

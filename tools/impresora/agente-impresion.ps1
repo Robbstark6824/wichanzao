@@ -1,13 +1,14 @@
 ﻿<#
 ================================================================
- AGENTE DE IMPRESIÓN DE RECETAS — Servicio de Ginecología, Laredo
+ AGENTE DE IMPRESIÓN — Hospital de Laredo (app Wichanzao)
 ================================================================
- Corre en la PC del servicio (la que tiene la impresora al lado).
+ Corre en una PC que tiene una impresora (puede haber varias PCs).
  Cada pocos segundos mira la cola 'impresiones' de Supabase; por cada
- trabajo pendiente baja el PDF de la receta y lo manda a la impresora.
+ trabajo pendiente para esta PC baja el archivo (receta, PDF escaneado
+ o foto) y lo manda a la impresora.
 
- Así, desde la app del celular —estando en cualquier lado— se toca
- «Enviar a imprimir» y la receta sale acá.
+ Además se anuncia en la tabla 'impresoras' cada 30 s: así la app sabe
+ qué impresoras están conectadas y deja elegir en cuál imprimir.
 
    pendiente  -> el agente lo toma      -> imprimiendo
    imprimiendo-> salió por la impresora -> impresa
@@ -28,6 +29,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Version = '8'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 # Supabase exige TLS 1.2; Windows PowerShell 5.1 no siempre lo usa por defecto.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -80,6 +82,24 @@ $Intervalo = if ($cfg.intervaloSegundos) { [int]$cfg.intervaloSegundos } else { 
 $EsperaMs  = 1000 * $(if ($cfg.esperaImpresionSegundos) { [int]$cfg.esperaImpresionSegundos } else { 10 })
 $Sumatra   = $cfg.sumatra
 
+# Identidad de esta PC en la app. El id se genera una sola vez y se guarda en
+# config.json: si se actualiza un agente viejo copiando los archivos encima,
+# igual se anuncia sin tener que reinstalar.
+function Guardar-Config {
+  $salida = [ordered]@{}
+  foreach ($p in $cfg.PSObject.Properties) { if ($p.Name -notlike '_*') { $salida[$p.Name] = $p.Value } }
+  ($salida | ConvertTo-Json -Depth 5) | Set-Content -Path $Config -Encoding UTF8
+}
+if (-not $cfg.agenteId) {
+  $cfg | Add-Member -NotePropertyName 'agenteId' -NotePropertyValue ([guid]::NewGuid().ToString()) -Force
+  try { Guardar-Config } catch { }
+}
+$AgenteId = [string]$cfg.agenteId
+$Nombre   = if ($cfg.nombre) { [string]$cfg.nombre } else { $env:COMPUTERNAME }
+# Corriendo en la sesión 0 = lo arrancó la tarea «sin sesión» (al prender la
+# PC, aunque nadie entre a Windows).
+$Modo = try { if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { 'siempre' } else { 'sesion' } } catch { 'sesion' }
+
 # La app no usa correos: se entra con "usuario (carpeta)" + contraseña, y el
 # correo real se arma como <carpeta>.<servicio>@wichanzao.local. Normalmente lo
 # resuelve el instalador; si alguien editó el config a mano y solo puso el
@@ -123,6 +143,12 @@ if (-not $HaySumatra) {
 $script:Token = $null
 
 function Iniciar-Sesion {
+  # Solo para las pruebas automáticas (tools/): entrar con un token ya hecho.
+  if ($env:AGENTE_PRUEBA_TOKEN) {
+    $script:Token = $env:AGENTE_PRUEBA_TOKEN
+    Log 'Sesión iniciada (token de prueba)' 'Green'
+    return
+  }
   Resolver-Email
   $body = @{ email = $cfg.email; password = $cfg.password } | ConvertTo-Json -Compress
   try {
@@ -186,10 +212,56 @@ function Marcar {
 }
 
 # ---------------------------------------------------------------
-# Impresión de un PDF ya bajado
+# Latido: «esta PC está conectada, con esta impresora»
 # ---------------------------------------------------------------
+$script:NombreImpresora = if ($Impresora) { $Impresora } else { 'predeterminada' }
+
+# 'ok', 'no encontrada' o 'sin conexión'. $null si Windows no deja mirar.
+function Estado-Impresora {
+  try {
+    if ($Impresora) {
+      $q = $Impresora -replace '\\', '\\' -replace "'", "\'"
+      $p = @(Get-CimInstance Win32_Printer -Filter "Name='$q'" -OperationTimeoutSec 10)
+    } else {
+      $p = @(Get-CimInstance Win32_Printer -Filter 'Default=TRUE' -OperationTimeoutSec 10)
+    }
+    if ($p.Count -eq 0) { return 'no encontrada' }
+    if (-not $Impresora) { $script:NombreImpresora = $p[0].Name }
+    if ($p[0].WorkOffline) { return 'sin conexión' }
+    return 'ok'
+  } catch { return $null }
+}
+
+$script:UltimoLatidoApp = [datetime]::MinValue
+$script:FallosLatidoApp = 0
+function Anunciar {
+  param([switch]$Ya)
+  if (-not $Ya -and ((Get-Date) - $script:UltimoLatidoApp).TotalSeconds -lt 30) { return }
+  $script:UltimoLatidoApp = Get-Date
+  $est = Estado-Impresora
+  $fila = @{
+    id = $AgenteId; nombre = $Nombre; impresora = $script:NombreImpresora
+    impresora_estado = $est; equipo = $env:COMPUTERNAME; version = $Version; modo = $Modo
+    usuario = $(if ($cfg.usuario) { [string]$cfg.usuario } else { [string]$cfg.email })
+  }
+  try {
+    Api 'Post' '/rest/v1/impresoras?on_conflict=id' $fila @{ Prefer = 'resolution=merge-duplicates,return=minimal' } | Out-Null
+    if ($script:FallosLatidoApp -gt 0) { Log 'La app vuelve a ver esta impresora.' 'Green' }
+    $script:FallosLatidoApp = 0
+  } catch {
+    $script:FallosLatidoApp++
+    # Sin la tabla (falta sql/040) o sin red: se sigue imprimiendo igual.
+    if ($script:FallosLatidoApp -eq 1) { Log "No pude anunciar la impresora en la app: $($_.Exception.Message)" 'Yellow' }
+  }
+}
+
+# ---------------------------------------------------------------
+# Impresión de un archivo ya bajado (PDF o imagen)
+# ---------------------------------------------------------------
+$ExtImagen = @('.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff')
+
 function Imprimir-Pdf {
-  param([string]$Archivo, [int]$Copias = 1)
+  param([string]$Archivo, [int]$Copias = 1, [switch]$Imagen)
 
   if ($HaySumatra) {
     # OJO: -ArgumentList con un array NO entrecomilla los elementos que tienen
@@ -197,7 +269,11 @@ function Imprimir-Pdf {
     # Series"). SumatraPDF recibía el nombre partido y salía con código 3.
     # Por eso se arma una sola línea con las comillas puestas a mano.
     $ar = if ($Impresora) { '-print-to "{0}"' -f $Impresora } else { '-print-to-default' }
-    if ($Copias -gt 1) { $ar += ' -print-settings "{0}x"' -f $Copias }
+    # Una foto se agranda hasta llenar la hoja; un PDF sale a su tamaño.
+    $ajustes = @()
+    if ($Copias -gt 1) { $ajustes += '{0}x' -f $Copias }
+    if ($Imagen) { $ajustes += 'fit' }
+    if ($ajustes.Count) { $ar += ' -print-settings "{0}"' -f ($ajustes -join ',') }
     $ar += ' -silent -exit-when-done "{0}"' -f $Archivo
 
     # SumatraPDF con -exit-when-done no se cierra hasta que la cola de Windows
@@ -216,7 +292,7 @@ function Imprimir-Pdf {
       # Mensajes en criollo, que es lo que se ve en el celular.
       $pista = switch ($p.ExitCode) {
         1 { if ($Impresora) { "no encontró la impresora «$Impresora»" } else { 'no encontró la impresora predeterminada' } }
-        2 { 'no pudo leer el PDF de la receta' }
+        2 { 'no pudo leer el archivo' }
         3 { 'el nombre de la impresora llegó mal' }
         default { "código $($p.ExitCode)" }
       }
@@ -225,6 +301,7 @@ function Imprimir-Pdf {
     return
   }
 
+  if ($Imagen) { throw 'Para imprimir fotos hace falta SumatraPDF.exe en la carpeta del agente.' }
   # Sin SumatraPDF: verbo Print del visor de PDF asociado en Windows.
   for ($i = 0; $i -lt $Copias; $i++) {
     $p = Start-Process -FilePath $Archivo -Verb Print -PassThru
@@ -247,18 +324,26 @@ function Procesar {
   if (-not $tomado -or $tomado.Count -eq 0) { return }   # lo tomó otro, o se canceló
 
   Log "-> $etiqueta" 'Cyan'
-  $tmp = Join-Path $env:TEMP ("receta_{0}.pdf" -f $t.id)
+  # La extensión dice qué es: SumatraPDF decide por ella cómo abrirlo.
+  $ext = ([IO.Path]::GetExtension([string]$t.objeto)).ToLower()
+  if (-not $ext) { $ext = '.pdf' }
+  $esImagen = $ExtImagen -contains $ext
+  $tmp = Join-Path $env:TEMP ("impresion_{0}{1}" -f $t.id, $ext)
   try {
+    if (-not $esImagen -and $ext -ne '.pdf') {
+      throw "Ese tipo de archivo ($ext) no se puede imprimir: solo PDF y fotos."
+    }
     $nombre = if ($t.nombre_archivo) { $t.nombre_archivo } else { 'receta.pdf' }
-    $src = "$Url/storage/v1/object/public/$Bucket/$($t.objeto)"
+    # Los nombres de archivo subidos pueden traer espacios o tildes.
+    $ruta = (([string]$t.objeto) -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
+    $src = "$Url/storage/v1/object/public/$Bucket/$ruta"
     Invoke-WebRequest -Uri $src -OutFile $tmp -UseBasicParsing -TimeoutSec 60 -DisableKeepAlive | Out-Null
-    if (-not (Test-Path $tmp) -or (Get-Item $tmp).Length -lt 500) { throw 'El PDF bajó vacío o incompleto' }
+    if (-not (Test-Path $tmp) -or (Get-Item $tmp).Length -lt 100) { throw 'El archivo bajó vacío o incompleto' }
 
     $copias = if ($t.copias) { [int]$t.copias } else { 1 }
-    Imprimir-Pdf -Archivo $tmp -Copias $copias
+    Imprimir-Pdf -Archivo $tmp -Copias $copias -Imagen:$esImagen
 
-    $imp = if ($Impresora) { $Impresora } else { 'predeterminada' }
-    Marcar $t.id @{ estado = 'impresa'; impresa_at = (Ahora); impresora = $imp; detalle_error = $null }
+    Marcar $t.id @{ estado = 'impresa'; impresa_at = (Ahora); impresora = $script:NombreImpresora; detalle_error = $null }
     Log "  [OK] impresa ($nombre)" 'Green'
   } catch {
     $msg = $_.Exception.Message
@@ -270,7 +355,8 @@ function Procesar {
     # queda para la limpieza de abajo, que barre los de impresiones anteriores.
     try { if (Test-Path $tmp) { Remove-Item $tmp -Force } } catch { }
     try {
-      Get-ChildItem $env:TEMP -Filter 'receta_*.pdf' |
+      Get-ChildItem $env:TEMP -File |
+        Where-Object { $_.Name -like 'receta_*.pdf' -or $_.Name -like 'impresion_*' } |
         Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-15) } |
         ForEach-Object { try { Remove-Item $_.FullName -Force } catch { } }
     } catch { }
@@ -292,8 +378,14 @@ function Rescatar-Colgados {
 # Bucle principal
 # ---------------------------------------------------------------
 # Uno solo a la vez: el vigilante, el inicio de sesion y el desbloqueo de
-# pantalla pueden intentar arrancarlo casi juntos.
-$script:Unico = New-Object Threading.Mutex($false, 'Local\AgenteImpresionRecetasLaredo')
+# pantalla pueden intentar arrancarlo casi juntos. Global (no Local): la tarea
+# «sin sesión» lo corre en la sesión 0 y la de inicio de sesión en la del
+# usuario; con Local cada una creía estar sola y quedaban dos agentes.
+try {
+  $script:Unico = New-Object Threading.Mutex($false, 'Global\AgenteImpresionRecetasLaredo')
+} catch {
+  $script:Unico = New-Object Threading.Mutex($false, 'Local\AgenteImpresionRecetasLaredo')
+}
 $tengo = $false
 try { $tengo = $script:Unico.WaitOne(0) } catch [Threading.AbandonedMutexException] { $tengo = $true }
 if (-not $tengo) {
@@ -303,8 +395,9 @@ if (-not $tengo) {
 }
 Latido
 Log '=========================================================' 'White'
-Log 'Agente de impresión de recetas — Ginecología Laredo' 'White'
-Log ("Impresora: {0} - revisa cada {1}s" -f $(if ($Impresora) { $Impresora } else { 'predeterminada de Windows' }), $Intervalo) 'White'
+Log "Agente de impresión v$Version — Hospital de Laredo" 'White'
+Log ("En la app: «{0}» - impresora: {1} - revisa cada {2}s" -f $Nombre, $(if ($Impresora) { $Impresora } else { 'predeterminada de Windows' }), $Intervalo) 'White'
+if ($Modo -eq 'siempre') { Log 'Modo: arranca con la PC, aunque nadie inicie sesión en Windows.' 'White' }
 Log 'Dejá esta ventana abierta. Ctrl+C para cerrar.' 'White'
 Log '=========================================================' 'White'
 
@@ -330,6 +423,10 @@ while (-not $script:Token) {
   }
 }
 Rescatar-Colgados
+Anunciar -Ya
+if ((Estado-Impresora) -eq 'no encontrada') {
+  Log ("OJO: Windows no la ve: la impresora «{0}» no aparece en esta PC{1}. Lo que se mande va a dar error." -f $script:NombreImpresora, $(if ($Modo -eq 'siempre') { ' sin sesión iniciada' } else { '' })) 'Red'
+}
 
 $fallos = 0
 $ultimoRescate = Get-Date
@@ -341,8 +438,11 @@ while ($true) {
   # linea en el log que diga que sigue vivo (sirve para diagnosticar).
   if (((Get-Date) - $ultimoRescate).TotalMinutes -ge 10) { Rescatar-Colgados; $ultimoRescate = Get-Date }
   if (((Get-Date) - $ultimoAviso).TotalHours -ge 6) { Log 'Sigo activo, esperando recetas.' 'DarkGray'; $ultimoAviso = Get-Date }
+  Anunciar
   try {
-    $pendientes = Api 'Get' '/rest/v1/impresiones?estado=eq.pendiente&order=solicitado_at.asc&limit=5'
+    # Lo que va a esta PC, y lo que no tiene destino (lo toma cualquiera).
+    $pendientes = Api 'Get' "/rest/v1/impresiones?estado=eq.pendiente&or=(destino.is.null,destino.eq.$AgenteId)&order=solicitado_at.asc&limit=5"
+
     $fallos = 0
     foreach ($t in $pendientes) { $hubo = $true; Procesar $t }
   } catch {

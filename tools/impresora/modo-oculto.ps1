@@ -75,6 +75,8 @@ if ($n -gt 0) { Bien "Cerre el agente que estaba abierto ($n proceso(s))." }
 # 2. Que a partir de ahora Windows lo mantenga andando, escondido.
 try {
   Instalar-ArranqueAutomatico -Carpeta $Aqui
+  # Si detener.bat habia pausado la tarea «al prender», vuelve a quedar activa.
+  if (Hay-TareaSiempre) { Cambiar-TareaSiempre }
   Bien 'Arranca solo al prender la PC y se revisa cada 5 minutos: si se cae, vuelve.'
 } catch { Mal "No pude configurar el arranque automatico: $($_.Exception.Message)" }
 

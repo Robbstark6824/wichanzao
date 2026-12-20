@@ -1,7 +1,28 @@
-# Agente de impresión de recetas
+# Agente de impresión (v8)
 
-Sirve para mandar a imprimir una receta **desde la app del celular, estando lejos
-del hospital**. El PDF sale por la impresora de la PC del servicio.
+Sirve para mandar a imprimir **desde la app del celular, estando lejos**:
+recetas de Qx y cualquier PDF o foto de **Laredo Scan** (Foto, PDF, 2 en 1 y
+Subir archivo; botón 🖨️ en «Archivos de hoy» y «Archivos anteriores»). Sale por
+la impresora de la PC donde corre el agente.
+
+**Funciona con cualquier impresora que Windows tenga instalada** (USB, Wi-Fi o
+de red, de cualquier marca): imprime a través de Windows con SumatraPDF. Si
+Windows puede imprimir una página de prueba en ella, el agente también.
+Imprime **PDF y fotos** (JPG, PNG…); Word/Excel no.
+
+### Varias PCs / varias impresoras
+
+Se puede instalar en **varias PCs**, cada una con su impresora. Cada agente
+se anuncia en la app cada 30 segundos con el nombre que se le puso al
+instalar («Tópico Gineco», «Jefatura»…). Al tocar imprimir:
+
+- **una sola conectada** → imprime ahí directo;
+- **varias conectadas** → la app pregunta en cuál;
+- **ninguna conectada** → se elige una apagada (sale cuando se prenda) o
+  «la primera que se conecte».
+
+Los agentes v7 (sin nombre) siguen imprimiendo lo que no tiene destino, pero
+toman también lo mandado a otra PC: conviene pasar **todas** las PCs a v8.
 
 ```
   App (celular)                  Supabase                 PC del servicio
@@ -35,8 +56,18 @@ porque después se borra).
 3. Muestra la **lista de impresoras** de la PC para elegir con un número por cuál
    salen las recetas.
 4. Prueba que entre bien y que la cola responda.
-5. Pregunta si querés que quede **siempre andando** (decí que sí) y si la PC puede
-   dejar de suspenderse estando enchufada (también sí: suspendida no imprime).
+5. Pide el **nombre con que se verá en la app**.
+6. Pregunta si querés que quede **siempre andando** (decí que sí) y si debe
+   **arrancar al prender la PC aunque nadie entre a Windows** (sí). Para eso
+   Windows muestra un cartel de administrador: tocá **Sí**. El instalador lo
+   prueba en el momento; si no se pudo, queda como antes (arranca al iniciar
+   sesión).
+7. Pregunta si la PC puede dejar de suspenderse estando enchufada (también sí:
+   suspendida no imprime).
+
+**Actualizar desde v7:** descomprimir v8 encima de la carpeta del agente y
+correr `INSTALAR.bat` respondiendo `N` a «¿Volver a configurar?»: conserva
+usuario e impresora y pregunta solo el nombre y el modo «al prender».
 
 Al terminar el agente ya queda corriendo **escondido y para siempre**: no hay que
 correr nada más. Mandá una receta desde el celular para comprobar que sale.
@@ -56,9 +87,18 @@ siguiente ya no». Ahora:
   de la suspensión y **cada 5 minutos**. Si el agente no está, lo arranca; si
   lleva más de 10 minutos sin dar señales, lo reinicia. Todo sin ventanas.
 
-Lo único que no puede hacer es imprimir con la PC **apagada** o con **nadie que
-haya iniciado sesión en Windows** (la pantalla bloqueada sí sirve). Lo que se
-mande en ese rato queda en cola y sale solo en cuanto alguien entra.
+- **Modo «al prender» (v8):** una segunda tarea, «Agente impresion recetas (al
+  prender)», arranca el agente **al encender la PC, aunque se quede en la
+  pantalla de contraseña** (por ejemplo, tras un reinicio por actualizaciones).
+  Usa la cuenta de Windows de quien instaló, sin guardar su contraseña.
+
+Lo único que no puede hacer es imprimir con la PC **apagada** o suspendida. Si
+la **impresora** está apagada, el trabajo queda en la cola de Windows y sale
+al prenderla. Sin el modo «al prender», tampoco imprime si nadie inició sesión.
+Lo que se mande en esos ratos queda en cola y sale solo después.
+
+Si la impresora está compartida desde otra PC (`\\servidor\impresora`), el
+modo «al prender» no la ve; el instalador lo detecta y no lo ofrece.
 
 Para apagarlo del todo (por ejemplo, para cambiar la impresora): `detener.bat`.
 Para volver a dejarlo andando: `ocultar.bat`.
